@@ -58,7 +58,7 @@ class PhaseState:
     slot: int = 0
     request: int = 0
     task: str = ""
-    target: str = ""
+    target: str | None = None
 
 
 @attrs.define
@@ -91,7 +91,6 @@ class Transition:
 class TaskRunner:
     robot: str
     phases: list[PhaseState] = attrs.field(factory=list)
-    manipulation_target: str
     active: int | None = None
     scoped: list[ScopedCondition] = attrs.field(factory=list)
     violated: list[str] = attrs.field(factory=list)
@@ -114,12 +113,12 @@ class TaskRunner:
 
     def submit(self, phases: Sequence[TaskPhase], conditions: Sequence[EpisodeCondition] = (), task: str = "") -> list[PhaseState]:
         """Append resolved phases, dropping whatever of the previous request had not finished."""
+        carried = self.target
         self.stop(DropReason.REPLACED)
         for scoped in self.scoped:
             if scoped.last is None and not scoped.id.startswith("e"):
                 scoped.last = len(self.phases) - 1
         first = len(self.phases)
-        carried = self.target
         target = carried if carried is not None else self._first_target(phases)
         request = self._requests
         self._requests += 1
@@ -144,7 +143,7 @@ class TaskRunner:
         self.changed = True
         return states
 
-    def _first_target(self, phases: Sequence[TaskPhase]) -> str:
+    def _first_target(self, phases: Sequence[TaskPhase]) -> str | None:
         return next((t for p in phases if (t := p.target_object)), None)
 
     def _assign_targets(self, states: Sequence[PhaseState], target: str | None) -> None:
@@ -157,7 +156,12 @@ class TaskRunner:
 
     @property
     def target(self) -> str | None:
-        state = self.active_state or (self.phases[-1] if self.phases else None)
+        state = self.active_state
+        if state is None:
+            state = next(
+                (s for s in reversed(self.phases) if s.outcome in ("met", "failed")),
+                None,
+            )
         return None if state is None else state.target
 
     def _iteration(self, run: LoopRun, first: int, task: str) -> list[PhaseState]:
@@ -253,7 +257,9 @@ class TaskRunner:
             return
         run = state.loop
         if run is not None and state.slot == len(run.phase.phases) - 1:
-            self.phases.extend(self._iteration(run, len(self.phases), state.task))
+            new_states = self._iteration(run, len(self.phases), state.task)
+            self._assign_targets(new_states, state.target)
+            self.phases.extend(new_states)
             self._advance(len(self.phases) - len(run.phase.phases), transition)
             return
         self._advance(state.index + 1, transition)

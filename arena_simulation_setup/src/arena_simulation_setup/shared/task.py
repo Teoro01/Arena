@@ -72,6 +72,11 @@ class TaskPhase(ABC):
             parse_node(self.until)
 
     @property
+    def target_object(self) -> str | None:
+        """Authored name of the scenario object this phase acts on, None when it names none."""
+        return None
+
+    @property
     def until_node(self) -> Node | None:
         """The parsed `until`, None without one."""
         return None if self.until is None else parse_node(self.until)
