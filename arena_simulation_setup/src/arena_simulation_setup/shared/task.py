@@ -319,6 +319,10 @@ class GraspPhase(TaskPhase):
         if self.action not in GRASP_ACTIONS:
             raise ValueError(f"GraspPhase action must be one of {list(GRASP_ACTIONS)}, got {self.action!r}")
 
+    @property
+    def target_object(self) -> str | None:
+        return self.object or None
+
     def serialize(self) -> dict:
         result = super().serialize()
         result["grasp"] = self.action
@@ -343,6 +347,10 @@ class LoopPhase(TaskPhase):
             raise ValueError("LoopPhase requires at least one phase")
         if any(isinstance(phase, LoopPhase) for phase in self.phases):
             raise ValueError("LoopPhase cannot nest another loop")
+
+    @property
+    def target_object(self) -> str | None:
+        return next((t for p in self.phases if (t := p.target_object)), None)
 
     def serialize(self) -> dict:
         result = super().serialize()

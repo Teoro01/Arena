@@ -567,6 +567,7 @@ class RobotManager(NodeInterface):
 
     async def _settle(self, transition: Transition) -> Transition:
         ended = transition.ended
+        before = self._runner.target
         if ended is not None and ended.outcome == "failed":
             self._logger.info(f"robot {self.name!r} phase {ended.index} ({ended.phase.kind}) failed ({ended.reason})")
         elif ended is not None and ended.outcome == "dropped" and ended.loop is not None:
@@ -587,6 +588,8 @@ class RobotManager(NodeInterface):
             self._release_adapter(ended, state)
         if state is not None and not state.dispatched:
             await self._dispatch(state.index)
+        if self._runner.target != before:
+            self.node.on_task_submitted(self)
         return transition
 
     async def _cancel_ended(self, ended: PhaseState) -> None:

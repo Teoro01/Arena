@@ -90,6 +90,7 @@ class Transition:
 class TaskRunner:
     robot: str
     phases: list[PhaseState] = attrs.field(factory=list)
+    manipulation_target: str
     active: int | None = None
     scoped: list[ScopedCondition] = attrs.field(factory=list)
     violated: list[str] = attrs.field(factory=list)
@@ -116,6 +117,9 @@ class TaskRunner:
         for scoped in self.scoped:
             if scoped.last is None and not scoped.id.startswith("e"):
                 scoped.last = len(self.phases) - 1
+        if first_target := next((t for p in phases if (t := p.target_object)), None):
+            self.manipulation_target = first_target
+            self.changed = True
         first = len(self.phases)
         request = self._requests
         self._requests += 1
@@ -253,6 +257,11 @@ class TaskRunner:
                 if not scoped.id.startswith("e") and not scoped.monitor.decided:
                     if scoped.monitor.finish() is False:
                         self._violate(scoped, transition)
+        else:
+            target = self.phases[self.active].phase.target_object
+            if target and target != self.target:
+                self.manipulation_target = target
+                self.changed = True
 
     def _violate(self, scoped: ScopedCondition, transition: Transition) -> None:
         if scoped.id in self.violated:
