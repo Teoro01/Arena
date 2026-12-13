@@ -58,6 +58,7 @@ class PhaseState:
     slot: int = 0
     request: int = 0
     task: str = ""
+    target: str = ""
 
 
 @attrs.define
@@ -117,10 +118,9 @@ class TaskRunner:
         for scoped in self.scoped:
             if scoped.last is None and not scoped.id.startswith("e"):
                 scoped.last = len(self.phases) - 1
-        if first_target := next((t for p in phases if (t := p.target_object)), None):
-            self.manipulation_target = first_target
-            self.changed = True
         first = len(self.phases)
+        carried = self.target
+        target = carried if carried is not None else self._first_target(phases)
         request = self._requests
         self._requests += 1
         states: list[PhaseState] = []
@@ -134,6 +134,7 @@ class TaskRunner:
                 runs.append(run)
             else:
                 states.append(PhaseState(index=first + len(states), phase=phase, monitor=PhaseMonitor(phase, self.robot), request=request, task=task))
+        self._assign_targets(states, target)
         self.phases.extend(states)
         for run in runs:
             if run.resume == len(self.phases):
@@ -142,6 +143,22 @@ class TaskRunner:
         self.active = first if states else None
         self.changed = True
         return states
+
+    def _first_target(self, phases: Sequence[TaskPhase]) -> str:
+        return next((t for p in phases if (t := p.target_object)), None)
+
+    def _assign_targets(self, states: Sequence[PhaseState], target: str | None) -> None:
+        current = target
+        for state in states:
+            declared = state.phase.target_object
+            if declared is not None:
+                current = declared
+            state.target = current
+
+    @property
+    def target(self) -> str | None:
+        state = self.active_state or (self.phases[-1] if self.phases else None)
+        return None if state is None else state.target
 
     def _iteration(self, run: LoopRun, first: int, task: str) -> list[PhaseState]:
         return [PhaseState(index=first + slot, phase=phase, monitor=PhaseMonitor(phase, self.robot), loop=run, slot=slot, request=run.request, task=task) for slot, phase in enumerate(run.phase.phases)]
@@ -257,11 +274,6 @@ class TaskRunner:
                 if not scoped.id.startswith("e") and not scoped.monitor.decided:
                     if scoped.monitor.finish() is False:
                         self._violate(scoped, transition)
-        else:
-            target = self.phases[self.active].phase.target_object
-            if target and target != self.target:
-                self.manipulation_target = target
-                self.changed = True
 
     def _violate(self, scoped: ScopedCondition, transition: Transition) -> None:
         if scoped.id in self.violated:
