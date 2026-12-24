@@ -17,7 +17,9 @@ and the services that need no episode: `lifecycle/wait_for_world`, the asset
 [`testing/env_host.py`](../testing/env_host.py) hosts an `EnvNode` without a task layer
 for tests that need a live node to run managers on. `episode_on_dummy` there runs a real
 `EpisodeNode` on the dummy simulator, `spawn_robot` gives it a robot and `NodeLog` reads
-what it logs.
+what it logs. A SIGINT or SIGTERM to the test process while a rig runs tears the rig down,
+reaps every process the test started (robot bringups included) and then ends the process with
+that signal.
 
 ## `EpisodeNode`
 
@@ -75,17 +77,38 @@ robots given a task from outside (`SubmitTask`, `RunTask`) since the last task
 tick, so a task can reassign a robot the moment its task finishes and keep its
 hands off one assigned from outside. The node keeps that set, hands it over at
 each task tick and clears it at every reset. A task error in the tick is logged
-and does not stop the loop.
+and does not stop the loop. A phase the tick dispatches sends its goal in a task
+of its robot: the tick does not wait for it and judges the phase on every tick,
+without the planner's verdict and without the adapter's per-tick hook until the send
+ends, a failed send is one warning naming the robot and the action server, and a
+send whose phase is no longer active (ended, reset, stop, resubmit, a new phase)
+is canceled together with any goal its server accepts later. A phase submitted
+with `submit_task` waits for its send, a reset-time one inside the held reset.
 
 The sim ticks sit on a fixed grid of 1/30 s of sim time. When the node falls
 behind, it runs the missed ticks in order, each with the robot poses TF holds
 for its own time and the newest pedestrian frame stamped up to it, up to the
-newest pose of every placed robot and the newest pedestrian frame, at most 1 s
-back. Ticks before the start of the running episode are dropped. A robot
-that jumps, as on an elevator arrival, is judged where it was until TF has it at
+newest pose of every placed robot and the newest pedestrian frame, back to the
+oldest sample they still hold (the TF buffer keeps 10 s, the pedestrian history
+its own span), at most 1 s back when neither has dropped one. The sim time of
+the running episode older than its samples stays unjudged, and the episode
+record carries it as one integrity reason, `unjudged <total> s in <n> gaps,
+largest <gap> s`. Ticks before the start of the running episode are dropped. A
+robot that jumps, as on an elevator arrival, is judged where it was until TF has it at
 the other end. The `Robot.TIMEOUT` limit is checked on these ticks too. The episode ends
 at the sim time of the tick that found the task done or timed out, and the
 termination watcher wakes on that tick.
+
+While the env has a placed robot, it registers a hard lockstep channel `judge`
+(`state/judge`, period 1/30 s) and stamps a `LockstepHeartbeat` with the sim
+time each pass of the tick loop covered, so under lockstep the sim never runs
+ahead of the judge. The channel is cleared once no robot is placed, and an env
+that shuts down drops all its lockstep channels before it cancels the goals of
+its robots, which need sim time to end. The pedestrian simulator's loops end
+before the robots and the simulator shut down. When the tick loop stays silent for
+2 s while the sim is ahead of it, the node stamps keepalive heartbeats that pace
+the sim at wall rate, with one warning, so a stalled env slows the lockstep but
+never deadlocks it.
 
 The next episode is one function of `EpisodeRuntime.pending` (a
 `TaskModeOverrides`, merged into by `queue_episode` and `reset_episode`) and an
@@ -304,7 +327,11 @@ NEXT reset. `integrity` lists why the episode is compromised and starts empty:
 every manual mutation (`runtime/spawn_*`, `runtime/move`, `runtime/despawn_robot`,
 `set_robot_position`, `set_robot_goal`, task parameters changed mid-episode) and
 every failure the simulator adapter cannot recover from (`set_incident_callback`)
-adds a reason.
+adds a reason, and so does a DRL planner that ticked without an input it was owed,
+at the end of the episode, as `robot '<name>': planner ticks without inputs:
+<input> <ticks>, ...`, and each hard lockstep channel of the env whose
+registration went unanswered three times, as `lockstep channel unconfirmed:
+<channel>`.
 Consumers treat `not record.integrity` as intact.
 
 ### MCP domain `episode`
@@ -391,8 +418,8 @@ to its env ([`stream_watch.py`](stream_watch.py)). A robot is cut off when for m
 - the stamp of its `map -> base` pose stands still (robots with a `mobile` cap),
 - no global plan ends within 1 m of its current goal (`drl` planners with `depends.global_plan`, and
   `nav2` until the first plan to that goal, as not every behavior tree plans again). A plan to
-  another goal does not count, a request the planner server aborts does, so an unreachable goal is
-  not a fault,
+  another goal does not count, a request that finds no path does, so an unreachable goal is
+  not a fault (under `nav2` every request the planner server aborts),
 - its planner sends no command while it has a goal (`drl`, and `rosnav_rl` outside training, whose
   planners command every tick, a standstill included), or
 - it stays within 5 cm and 0.1 rad under commands of at least 0.1 m/s on average. A robot with an
@@ -405,6 +432,11 @@ starts with `env fault`, which the benchmark runner counts as the systemic step 
 `env_fault`. An episode does not start when no pose follows the reset teleport. With
 `task.episode.auto_reset` on (standalone) both are only logged, and under `sim:=dummy`, where robots
 never move, there is no check.
+
+An episode that ends on a `drl` planner without an answer to its plan requests for more than 3 sim s
+logs a warning with the robot, that time and whether the last request failed or has no answer.
+`task.episode.stale_plan:=fail`, which `arena planners test --preflight` and `arena feature robots check --sim`
+set, ends it FATAL as an `env fault` instead.
 
 ## Map generator
 
@@ -501,7 +533,9 @@ warning for a robot whose adapter is another kind.
 
 Before a teleport the robot gets a stop command. Under a hold the sim then steps
 until TF shows the robot standing still for 0.35 s, at most 1 s of sim time, and
-skips that when TF already shows this much rest.
+skips that when TF already shows this much rest (`RobotManager.come_to_rest`). A reset
+brings the whole fleet to rest before it teleports the first robot, so no legged robot
+stands at its start with a paused policy while the sim steps for another.
 A teleport under a hold (every reset) advances the held sim one physics step at
 a time through arena_runtime_node's `sim_lifecycle/step` until a TF sample newer than
 the step puts the robot within 0.3 m of the target, at most 5 steps per

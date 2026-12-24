@@ -403,7 +403,9 @@ a `caller` replaces its set, an empty `channels[]` clears it, per-env
 registrations drop when their env despawns (the channels of an evicted env are refused until a new env takes its namespace), every registration under a
 robot's namespace drops when the robot is torn down (`lockstep/drop`, the
 task_server beats of a robot despawned mid-goal), and registrations merge into a
-running lockstep live. The arena_humansim adapter self-registers `engine`
+running lockstep live. `register_channels` asks again up to three times while a
+request goes unanswered, and an env whose hard channel stays unanswered records
+it in each episode's integrity. The arena_humansim adapter self-registers `engine`
 (one engine dt) and `peds` (`RENDER_LAG_FRAMES` + 1 engine dt, both hard). Every
 `arena_peds` is stamped `RENDER_LAG_FRAMES` engine dt behind the sim clock, and
 removing all agents publishes an empty roster at the engine's last stamp, so
@@ -617,6 +619,7 @@ the physics step (`OnPhysicsStep`), outside the render.
 | command and joint state exchange | every `sim.dt.ros` of sim time (default 0.02 s) | every `sim.dt.ros` (default one rendered frame, 0.02 s) | every physics step |
 | camera rate | URDF `update_rate`, checked every `sim.dt.render` | the divisor of the render rate nearest the URDF `update_rate` (a 30 Hz camera runs at 25 Hz at 50 Hz render) | URDF `update_rate` |
 | `odom` with `odom_topic: odom`, or of any robot under `ideal.odom` | ground truth from the free joint | ground truth from the base pose, twist differenced | `pose_to_tf` from the model pose, twist differenced |
+| `odom` of a robot with a drive controller | the controller's speed at the pose and frames in TF | the same | the controller's speed at the model pose |
 | command interfaces | position, velocity, effort | position, velocity, effort | position, velocity, effort |
 | effort-commanded joint (`drives.<joint>.command: effort`) | motor actuator applying the commanded effort, a position servo with the joint's `drives` gains holds the spawn pose until the first finite effort command | zero-gain drive after the same spawn hold | effort command, gz_ros2_control's `hold_joints` until a controller claims the joint |
 

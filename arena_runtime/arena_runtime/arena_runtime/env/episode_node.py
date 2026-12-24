@@ -56,7 +56,7 @@ from arena_runtime.env.constants.runtime import RUN_EPISODE_BUSY, RUN_EPISODE_SH
 from arena_runtime.env.goal_progress import GoalProgressTracker
 from arena_runtime.env.interactive import MarkerHub
 from arena_runtime.env.interactive.entities import EntityHandles
-from arena_runtime.env.node import _LATCHED, EnvNode
+from arena_runtime.env.node import _LATCHED, UNJUDGED_PREFIX, EnvNode
 from arena_runtime.env.node_watch import NodePinger
 from arena_runtime.env.phase_clock import PhaseClock
 from arena_runtime.env.placement import random_obstacle_pose, random_robot_pose
@@ -82,6 +82,7 @@ from arena_runtime.env.task_layer import (
     task_layer_name,
 )
 from arena_runtime.env.task_markers import task_markers
+from arena_runtime.lockstep import UNCONFIRMED_CHANNEL_PREFIX, unconfirmed_channels
 from arena_runtime.node_params import TASK_LAYER
 from arena_runtime.registry import _SLOT_IDS
 from arena_runtime.shared import DynamicObstacle, Obstacle, Orientation, Pose, Position, Robot, footprint_radius
@@ -391,6 +392,13 @@ class EpisodeNode(EnvNode):
     @property
     def runs_own_episodes(self) -> bool:
         return self.rosparam[bool].get_unsafe("task.episode.auto_reset")
+
+    def _note_unjudged(self, gap_ns: int) -> None:
+        super()._note_unjudged(gap_ns)
+        integrity = self._episodes.current.integrity
+        integrity[:] = [reason for reason in integrity if not reason.startswith(UNJUDGED_PREFIX)]
+        integrity.append(f"{UNJUDGED_PREFIX}{sum(self._unjudged_gaps) / 1e9:.2f} s in {len(self._unjudged_gaps)} gaps, largest {max(self._unjudged_gaps) / 1e9:.2f} s")
+        self._publish_episode_state()
 
     def _compromise(self, reason: str) -> None:
         """Record why the current episode is compromised and republish state."""
@@ -863,6 +871,8 @@ class EpisodeNode(EnvNode):
                     continue
                 if self._abort_reason is None and self._fault_cut_off_robot(ended=True):
                     continue
+                if self._report_stale_plans():
+                    continue
                 self._close_condition_scopes()
                 if self._abort_reason is not None:
                     fut.set_result((arena_runtime_msgs.action.RunEpisode.Result.FAILED, self._abort_reason))
@@ -888,6 +898,34 @@ class EpisodeNode(EnvNode):
                 return True
             self.get_logger().error(reason)
             manager.restart_watch()
+        return False
+
+    def _note_missed_inputs(self, record: EpisodeRecord) -> None:
+        """Add an integrity reason for each robot whose planner ticked without an input it was owed."""
+        assert self._robots_manager is not None
+        for manager in self._robots_manager.managers.values():
+            missed = manager.missed_inputs()
+            if missed is not None and (reason := f"robot {manager.name!r}: {missed}") not in record.integrity:
+                record.integrity.append(reason)
+
+    def _note_unconfirmed_channels(self, record: EpisodeRecord) -> None:
+        """Add an integrity reason for each hard lockstep channel of this env whose registration went unanswered."""
+        for name in unconfirmed_channels(self):
+            if (reason := f"{UNCONFIRMED_CHANNEL_PREFIX}{name}") not in record.integrity:
+                record.integrity.append(reason)
+
+    def _report_stale_plans(self) -> bool:
+        """Warn of each robot whose planner ended the episode without its global plans, True when that failed the episode."""
+        assert self._robots_manager is not None
+        for manager in self._robots_manager.managers.values():
+            stale = manager.stale_plan()
+            if stale is None:
+                continue
+            reason = f"robot {manager.name!r}: {stale}"
+            if self.conf.Robot.STALE_PLAN.value == "fail" and self._abort_reason is None and not self.runs_own_episodes:
+                self.fail_episode(f"{ENV_FAULT}: {reason}", fatal=True)
+                return True
+            self.get_logger().warning(reason)
         return False
 
     def _on_watchdog(self) -> None:
@@ -1014,6 +1052,10 @@ class EpisodeNode(EnvNode):
 
                 for manager in self._robots_manager.managers.values():
                     await manager.hold_start()
+                rested = await asyncio.gather(
+                    *(manager.come_to_rest(entry.start_pose) for name, manager in self._robots_manager.managers.items() if (entry := plan.robots.get(name)) and entry.start_pose is not None),
+                    return_exceptions=True,
+                )
                 robot_outcomes = await asyncio.gather(
                     *(
                         manager.reset(
@@ -1028,7 +1070,7 @@ class EpisodeNode(EnvNode):
                     return_exceptions=True,
                 )
                 clock.lap("robot_reset")
-                reasons: list[str] = []
+                reasons = [f"robot rest failed: {exc!r}" for exc in rested if isinstance(exc, BaseException)]
                 for name, outcome in zip(self._robots_manager.managers, robot_outcomes, strict=True):
                     if isinstance(outcome, BaseException):
                         failures: dict[str, BaseException] = {"reset": outcome}
@@ -1056,6 +1098,7 @@ class EpisodeNode(EnvNode):
                     await manager.on_start()
                 self._committed_time = self.sim_time
                 self._judge_from_ns = self._committed_time.to_nanoseconds()
+                self._unjudged_gaps = []
             finally:
                 await environment.after_reset_episode()
                 clock.lap("after")
@@ -1593,6 +1636,9 @@ class EpisodeNode(EnvNode):
                 outcome_info = f"{verb} after {elapsed:.1f}s"
 
             if record is not None:
+                if episode_id > 0:
+                    self._note_missed_inputs(record)
+                    self._note_unconfirmed_channels(record)
                 record.outcome_state = outcome_state
                 record.outcome_info = outcome_info
                 self._publish_episode_state()
