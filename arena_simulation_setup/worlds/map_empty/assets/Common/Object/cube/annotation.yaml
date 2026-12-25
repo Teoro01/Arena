@@ -6,7 +6,7 @@ bounding_box:
   - 0.05
 - - 0.0
   - 0.1
-desc: 10 cm demo cube, origin at its base.
+desc: 6 cm demo cube, origin at its base.
 face: +x
 name: cube
 path: Object/cube

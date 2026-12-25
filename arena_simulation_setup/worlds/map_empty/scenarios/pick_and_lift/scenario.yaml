@@ -1,20 +1,21 @@
 format: arena-scenario/2
+
 objects:
 - name: cube_around_robot
   model: cube
   place:
     anchor: robot
-    offset: [0.0, 0.0, 0.01]
-    x_spread: [-0.90, 0.90]
-    y_spread: [-0.90, 0.90]
-    z_spread: [0.0, 0.0]
+    offset: [0.72, 0.0, 0.03]       # x forward, y left, z up in robot frame
+    x_spread: [-0.02, 0.03]         # 0.70 .. 0.75 m in front
+    y_spread: [-0.20, 0.20]         # ~ +/-16 deg front arc
+    z_spread: [0.0, 0.0]            # on the floor
     yaw_spread: [-3.141592653589793, 3.141592653589793]
 
 robots:
 - start: [24.0, 20.0, 0.7]
   model: rbkairos
   phases:
-    - grasp: close
-      object: cube
+    - reach: [0.0, 0.0, 0.0]
+      frame: cube_around_robot
 
 
