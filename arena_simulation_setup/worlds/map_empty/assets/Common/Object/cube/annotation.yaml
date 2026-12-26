@@ -1,12 +1,12 @@
 asa: 1
 bounding_box:
-- - -0.05
-  - 0.05
-- - -0.05
-  - 0.05
-- - 0.0
-  - 0.1
-desc: 6 cm demo cube, origin at its base.
+- - -0.03
+  - 0.03
+- - -0.03
+  - 0.03
+- - -0.03
+  - 0.03
+desc: 6 cm demo cube, origin at its center.
 face: +x
 name: cube
 path: Object/cube
