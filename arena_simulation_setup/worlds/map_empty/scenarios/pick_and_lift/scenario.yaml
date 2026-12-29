@@ -1,18 +1,27 @@
 format: arena-scenario/2
 
 objects:
+- name: pick_and_lift_table
+  model: place_table
+  # Robot starts at [24, 20, 0] facing +x. The table's near edge (x=24.58)
+  # clears the robot chassis and puts the tabletop directly in front of it.
+  pose: [25.18, 20.0, 0.0]
+
 - name: cube_around_robot
   model: cube
   place:
-    anchor: robot
-    offset: [0.72, 0.0, 0.03]       # x forward, y left, z up in robot frame
-    x_spread: [-0.02, 0.03]         # 0.70 .. 0.75 m in front
-    y_spread: [-0.20, 0.20]         # ~ +/-16 deg front arc
-    z_spread: [0.0, 0.0]            # on the floor
+    anchor: object:pick_and_lift_table
+    # Local table frame: x forward, y left, z up. Tabletop is at z=0.74 m;
+    # the cube is 6 cm tall, spawned 1 mm above the surface so it settles
+    # onto the tabletop instead of intersecting it.
+    offset: [-0.47, 0.0, 0.771]
+    x_spread: [-0.01, 0.01]         # map x 24.70 .. 24.72 m, >= 0.70 m ahead
+    y_spread: [-0.15, 0.15]         # ~ +/-12 deg front arc, well inside tabletop
+    z_spread: [0.0, 0.0]            # on the tabletop
     yaw_spread: [-3.141592653589793, 3.141592653589793]
 
 robots:
-- start: [24.0, 20.0, 0.7]
+- start: [24.0, 20.0, 0.0]
   model: rbkairos
   phases:
     - reach: [0.0, 0.0, 0.0]
